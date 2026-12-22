@@ -44,6 +44,12 @@
     "calibration_max_leaves": 6
   },
 
+  "endgame": {
+    "_comment": "Exakt slutspel när påsen är tom (wfengine/endgame.py). max_seconds = tidsgräns; hinns sökningen inte klart visas bästa bedömning från det djup som hanns. keep = antal drag som får exakta värden i listan.",
+    "max_seconds": 30,
+    "keep": 10
+  },
+
   "defaults": {
     "_comment": "plies: 1–5, 10 eller 0 = till slutet. iterations: 0 = max som ryms inom tidsbudgeten.",
     "opponent_model": "perfect",

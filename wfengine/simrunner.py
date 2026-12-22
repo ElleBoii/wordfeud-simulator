@@ -55,6 +55,16 @@ def _ping() -> int:
     return os.getpid()
 
 
+def _worker_threats(layout, tiles, racks, mode: str, stamp: tuple, rules):
+    """Motståndarens möjliga drag för ett urval händer (se wfengine/threats.py)."""
+    from .board import Board, Placement
+    from .threats import find_moves
+    d = _worker_dict(mode, stamp)
+    b = Board(rules, layout)
+    b.apply(Placement(*t) for t in tiles)
+    return find_moves(b, racks, d)
+
+
 class WorkerPool:
     """Lat processpool med förladdad ordlista i varje arbetare."""
 
@@ -251,3 +261,16 @@ class Simulation:
                              "seed": self.ctx.seed, "iterations": self.settings.iterations,
                              "max_seconds": self.settings.max_seconds, "sort": self.settings.sort},
             }
+
+
+def _worker_endgame(layout, tiles, me, opp, passes, roots, deadline, mode: str, stamp: tuple, rules, keep):
+    """Löser slutspelet för en delmängd av rotdragen (se wfengine/endgame.py)."""
+    import time as _t
+    from .board import Board, Placement
+    from .endgame import Solver
+    d = _worker_dict(mode, stamp)
+    b = Board(rules, layout)
+    b.apply(Placement(*t) for t in tiles)
+    s = Solver(rules, b, d, deadline)
+    res, depth, exact, timed_out = s.solve_root(me, opp, passes, roots, keep)
+    return res, depth, exact, timed_out, s.nodes

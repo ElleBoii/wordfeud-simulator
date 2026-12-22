@@ -35,15 +35,22 @@ DICT_DIR = ROOT / "dict"
 SKIP_POS = {"pm", "pma", "nna", "ava", "aba", "vba", "ppa", "pna", "kna", "sna", "sxc", "mxc"}
 
 
-def skip_pos(pos: str | None) -> bool:
-    return pos is None or pos in SKIP_POS or (len(pos) == 3 and pos[2] in "mh")
+def skip_pos(pos: str | None, paradigm: str | None = None) -> bool:
+    return (pos is None or pos in SKIP_POS or (len(pos) == 3 and pos[2] in "mh")
+            or skip_paradigm(paradigm))
+
+
+# Bokstäverna som substantiv (lemma "m", "z" ... med paradigm som nn_vn_alfa_z och
+# nn_6n_frx) ger former som ZT, ZS, MS, LS, XS som inte godkänns i Wordfeud.
+def skip_paradigm(paradigm: str | None) -> bool:
+    return bool(paradigm) and ("_alfa" in paradigm or paradigm == "nn_6n_frx")
 # Morfologikoder för sammansättningsled (inte fristående ord).
 SKIP_MSD = {"c", "ci", "cm", "sms"}
 
 HEADER = """# Ordlista härledd ur SALDOM (Språkbanken Text, Göteborgs universitet),
 # https://sprakbanken.se/resurser/saldom, licens CC BY 4.0
 # (https://creativecommons.org/licenses/by/4.0/). Bearbetad: endast böjningsformer,
-# egennamn/förkortningar/sammansättningsled borttagna, versaler, 2–15 bokstäver.
+# egennamn/förkortningar/sammansättningsled/bokstavsnamn borttagna, versaler, 2–15 bokstäver.
 """
 
 
@@ -67,21 +74,24 @@ def extract(xml_path: Path, alphabet: str) -> tuple[set[str], set[str], Counter]
     words: set[str] = set()
     lemmas: set[str] = set()
     skipped = Counter()
-    pos = None
+    pos = paradigm = None
     for event, elem in ET.iterparse(xml_path, events=("end",)):
         tag = elem.tag
         if tag == "FormRepresentation":
             feats = {f.get("att"): f.get("val") for f in elem}
             pos = feats.get("partOfSpeech")
+            paradigm = feats.get("paradigm")
             base = feats.get("writtenForm", "")
-            if not skip_pos(pos) and base == base.lower():
+            if not skip_pos(pos, paradigm) and base == base.lower():
                 w = normalize(base, alphabet)
                 if w:
                     lemmas.add(w)
         elif tag == "WordForm":
             feats = {f.get("att"): f.get("val") for f in elem}
             form, msd = feats.get("writtenForm", ""), feats.get("msd", "")
-            if skip_pos(pos):
+            if skip_paradigm(paradigm):
+                skipped["bokstav som substantiv"] += 1
+            elif skip_pos(pos):
                 skipped[f"pos:{pos}"] += 1
             elif msd in SKIP_MSD or ":" in msd:   # "invar 1:2-4" = del av flerordsuttryck
                 skipped["sammansättningsled/flerordsdel"] += 1
@@ -94,7 +104,7 @@ def extract(xml_path: Path, alphabet: str) -> tuple[set[str], set[str], Counter]
                 else:
                     skipped["ogiltiga tecken/längd"] += 1
         elif tag == "LexicalEntry":
-            pos = None
+            pos = paradigm = None
             elem.clear()
     return words, lemmas, skipped
 

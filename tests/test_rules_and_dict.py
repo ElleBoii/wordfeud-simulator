@@ -136,5 +136,7 @@ def test_standard_layout_has_required_bonus_counts(rules):
     check_bonus_counts(rules.standard_layout, rules)
     empty = ["." * 15] * 15
     assert bonus_count_problems(empty, rules) == {"d": (0, 24), "t": (0, 20), "D": (0, 12), "T": (0, 8)}
-    with pytest.raises(ValueError):
-        check_bonus_counts(empty, rules)
+    check_bonus_counts(empty, rules)                   # färre än max är tillåtet
+    too_many = ["T" * 15] + ["." * 15] * 14
+    with pytest.raises(ValueError, match="TW: 15/8"):
+        check_bonus_counts(too_many, rules)

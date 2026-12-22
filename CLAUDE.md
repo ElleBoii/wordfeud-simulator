@@ -14,6 +14,21 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
   - `wfengine/simrunner.py`: körning inline eller i processpool.
   - `server/simjobs.py`: jobb och inställningar, sparas i `settings.json` (gitignored).
   - API: `POST /api/games/{id}/simulate`, `GET /api/sim/{job}`, `POST /api/sim/{job}/stop`, `GET/PUT /api/settings`.
+- Motståndaren (`wfengine/threats.py`):
+  - `POST /api/games/{id}/threats` med mitt drag: motståndarens 5 bästa svar efter poäng.
+  - Kandidaterna hittas med ~140 slumpade händer. Chansen per drag räknas exakt (hypergeometriskt, blanka ersätter).
+  - Svar under 1 % chans visas inte.
+  - `opponent_rack` i matchvyn: troligaste hand och chans per bokstav.
+- Exakt slutspel (`wfengine/endgame.py`, `POST /api/games/{id}/endgame`):
+  - Används när påsen är tom; motståndarens hand är då känd.
+  - Negamax med alfa–beta, transpositionstabell och iterativ fördjupning. Värdet inkluderar slutjusteringen.
+  - Exakt om ingen linje når djupgränsen. Annars bästa bedömning från senast klara djup inom `endgame.max_seconds` (config/sim_sv.json, 30 s).
+  - Rotdragen delas mellan processerna (`_worker_endgame`). Testat mot ren minimax (tests/test_endgame.py).
+  - Fliken "Simulering" byter namn till "Slutspel" och visar lösningen i stället för Monte Carlo.
+  - Små slutspel löses på sekunder; 6 mot 7 brickor hinns ofta inte exakt.
+- Motståndarprofiler ska inte byggas (användarens beslut).
+- Gränssnitt: flikarna "Bästa ord" (efter poäng, laddas automatiskt) och "Simulering" (inställningar under "Avancerat").
+  - "Bästa ord" söks i bakgrunden (`server/search.py`, `POST /api/games/{id}/search`, `GET /api/search/{job}`); `fastgen.scored_plays(progress=...)` ger delresultat efter varje rad. Listan visas bara om "Visa listan" är ikryssad.
 
 ## Kommandon
 - Starta: `python -m server` (port 8000, skriver ut LAN-adress för mobilen)
@@ -26,9 +41,8 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
 - Koordinater (rad, kolumn), 0-indexerade, startruta (7,7).
 - Blank: `?` i handen; på brädet versal bokstav + `blank=True`; i ordtext gemen.
 - Bonusantal:
-  - Ett nytt matchbräde måste ha exakt `board.bonus_counts` i config: 24 DL, 20 TL, 12 DW, 8 TW.
-  - Kontrolleras med `check_bonus_counts` i `Game.new`.
-  - Gamla sparade matcher kontrolleras inte.
+  - Antalet bonusrutor är fritt (slumpade Wordfeud-bräden följer inte standardantalet).
+  - `board.bonus_counts` i config (24 DL, 20 TL, 12 DW, 8 TW) visas bara som jämförelse när ett bräde skapas.
   - Slumpat bräde (i JS) lägger aldrig bonus på startrutan.
 - Bonuskoder i layout: `.` `d`=DL `t`=TL `D`=DW `T`=TW.
 - Inga regelvärden hårdkodade – allt i config/rules_sv.json (flaggor `verified`).

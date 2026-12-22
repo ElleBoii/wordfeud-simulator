@@ -89,7 +89,7 @@ def _anchors(cells, size: int, start, empty_board: bool):
 
 
 def _gen(cells, vals, lm, wm, dictionary, rack: Counter, values, size, start, empty_board,
-         bingo_tiles, bingo_bonus, out, transposed):
+         bingo_tiles, bingo_bonus, out, transposed, progress=None):
     checks, xsum = _cross(cells, vals, dictionary, size)
     anchors = _anchors(cells, size, start, empty_board)
     root = dictionary.root
@@ -195,11 +195,14 @@ def _gen(cells, vals, lm, wm, dictionary, rack: Counter, values, size, start, em
                         rack[BLANK] += 1
 
             left_part(root, [], limit)
+        if progress is not None:
+            progress(out)                      # efter varje rad (kan avbryta med undantag)
 
 
-def scored_plays(board: Board, rack: str, dictionary: Dictionary) -> list[tuple[int, tuple]]:
+def scored_plays(board: Board, rack: str, dictionary: Dictionary, progress=None) -> list[tuple[int, tuple]]:
     """Alla lagliga läggningar som (poäng, ((rad, kol, bokstav, blank), ...)).
-    Varje drag förekommer exakt en gång."""
+    Varje drag förekommer exakt en gång. progress(out) anropas efter varje rad
+    (2 × storlek gånger) med de drag som hittats hittills."""
     if not rack:
         return []
     rules = board.rules
@@ -210,7 +213,7 @@ def scored_plays(board: Board, rack: str, dictionary: Dictionary) -> list[tuple[
     out: list[tuple[int, tuple]] = []
     args = (rules.values, size)
     _gen(cells, vals, lm, wm, dictionary, counts, *args, rules.start, empty,
-         rules.bingo_tiles, rules.bingo_bonus, out, False)
+         rules.bingo_tiles, rules.bingo_bonus, out, False, progress)
     _gen(_transpose(cells), _transpose(vals), _transpose(lm), _transpose(wm), dictionary, counts,
-         *args, (rules.start[1], rules.start[0]), empty, rules.bingo_tiles, rules.bingo_bonus, out, True)
+         *args, (rules.start[1], rules.start[0]), empty, rules.bingo_tiles, rules.bingo_bonus, out, True, progress)
     return out

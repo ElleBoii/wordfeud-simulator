@@ -114,15 +114,13 @@ def bonus_count_problems(layout, rules: Rules) -> dict[str, tuple[int, int]]:
 
 
 def check_bonus_counts(layout, rules: Rules) -> None:
-    """Kastar ValueError om brädet inte har rätt antal bonusrutor av varje sort."""
-    problems = bonus_count_problems(layout, rules)
-    if problems:
-        parts = []
-        for k, (have, need) in problems.items():
-            diff = need - have
-            what = f"{diff} saknas" if diff > 0 else f"{-diff} för många"
-            parts.append(f"{BONUS_NAMES[k]}: {have}/{need} ({what})")
-        raise ValueError("Fel antal bonusrutor – " + ", ".join(parts))
+    """bonus_counts är maxantal: färre är tillåtet. Kastar ValueError om någon
+    sort har fler än max."""
+    over = {k: v for k, v in bonus_count_problems(layout, rules).items() if v[0] > v[1]}
+    if over:
+        parts = [f"{BONUS_NAMES[k]}: {have}/{need} ({have - need} för många)"
+                 for k, (have, need) in over.items()]
+        raise ValueError("För många bonusrutor – " + ", ".join(parts))
 
 
 # --- Matchslut ---------------------------------------------------------------

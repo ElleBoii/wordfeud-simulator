@@ -11,18 +11,24 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 import uuid
+import zlib
+from concurrent.futures.process import BrokenProcessPool
 from collections import OrderedDict
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
 from wfengine.budget import PLIES_OPTIONS, Calibration, calibrate, moves_left, plan, plan_all
+from wfengine.board import Board, Placement
 from wfengine.evaluation import LeaveModel
 from wfengine.game import Game
 from wfengine.rules import Rules
 from wfengine.sim import HUMAN, PERFECT, SimContext, select_candidates
-from wfengine.simrunner import Simulation, SimSettings, WorkerPool, auto_workers
+from wfengine.simrunner import Simulation, SimSettings, WorkerPool, _worker_endgame, _worker_threats, auto_workers
+from wfengine.endgame import Solver, root_moves, _remove as _rest
+from wfengine.threats import describe_move, find_moves, sample_racks, summarize
 from wfengine.tiles import unseen_tiles
 
 
@@ -96,6 +102,7 @@ class SimManager:
         self._pool: WorkerPool | None = None
         self._lock = threading.Lock()
         self._cal_cache: OrderedDict[tuple, Calibration] = OrderedDict()
+        self._threat_cache: OrderedDict[tuple, tuple] = OrderedDict()
         self.leave = LeaveModel.from_config(sim_cfg["leave"], rules)
 
     # --- processpool ---
@@ -201,13 +208,11 @@ class SimManager:
         iterations = max_it if s.iterations == 0 else min(s.iterations, max_it)
         notes = []
         if s.iterations > max_it:
-            notes.append(f"{s.iterations} iterationer ryms inte inom {est['max_seconds']:.0f} s – "
-                         f"kör {max_it} i stället.")
+            notes.append(f"Kör {max_it} iterationer ({s.iterations} ryms inte inom {est['max_seconds']:.0f} s).")
         if s.include_exchanges and bag < rules.exchange_min_bag:
-            notes.append(f"Byte inte tillåtet: bara {bag} brickor i påsen")
+            notes.append(f"Byte inte tillåtet ({bag} i påsen).")
         if bag == 0:
-            notes.append("Påsen är tom – motståndarens hand är känd. Exakt slutspelssökning kommer i fas 5; "
-                         "simuleringen ger en uppskattning.")
+            notes.append("Påsen är tom – resultatet är en uppskattning.")
         job_id = uuid.uuid4().hex[:12]
         sim = Simulation(ctx, cands, SimSettings(iterations=iterations,
                                                  max_seconds=est["max_seconds"],
@@ -229,3 +234,129 @@ class SimManager:
     def get(self, job_id: str) -> Simulation | None:
         hit = self.jobs.get(job_id)
         return hit[1] if hit else None
+
+    # --- exakt slutspel ---
+    def endgame(self, g: Game, s: Settings) -> dict:
+        """Exakt slutspel (påsen tom). Rotdragen delas mellan processerna."""
+        rules = self.rules
+        if g.game_over_reason(rules):
+            raise ValueError("Matchen är slut")
+        if g.to_move != "me":
+            raise ValueError("Slutspelet räknas ut när det är din tur")
+        if not g.rack:
+            raise ValueError("Fyll i din hand först")
+        board = g.board(rules)
+        unseen = unseen_tiles(rules, board, g.rack)           # kastar vid felinmatning
+        if sum(unseen.values()) > rules.rack_size:
+            raise ValueError("Påsen är inte tom än – använd simuleringen")
+        if sum(unseen.values()) == 0:
+            raise ValueError("Motståndaren har inga brickor kvar")
+        me = "".join(sorted(g.rack))
+        opp = "".join(sorted(unseen.elements()))
+        cfg = self.cfg.get("endgame", {})
+        seconds = float(cfg.get("max_seconds", 30))
+        keep = int(cfg.get("keep", 10))
+        tiles = tuple(sorted((r, c, t.letter, t.blank) for r, c, t in board.tiles()))
+        stamp = self.dicts.stamp(g.dict_mode)
+        key = ("endgame", tuple(g.layout), tiles, me, opp, g.consecutive_passes, g.dict_mode, stamp)
+        hit = self._threat_cache.get(key)
+        if hit is not None:
+            return hit
+        d = self.dicts.get(g.dict_mode)
+        roots = root_moves(board, me, d)
+        t0 = time.time()
+        deadline = t0 + seconds
+        n = min(self.n_workers(s), len(roots))
+        parts = None
+        if n > 1:
+            try:
+                ex = self.pool(n).executor((g.dict_mode, stamp))
+                futs = [ex.submit(_worker_endgame, tuple(g.layout), tiles, me, opp, g.consecutive_passes,
+                                  roots[i::n], deadline, g.dict_mode, stamp, rules, keep) for i in range(n)]
+                parts = [f.result() for f in futs]
+            except BrokenProcessPool:                    # en process dog: starta om poolen, kör här
+                self._pool.shutdown()
+                self._pool = None
+                deadline = max(deadline, time.time() + 5)
+        if parts is None:
+            sv = Solver(rules, board, d, deadline)
+            parts = [(*sv.solve_root(me, opp, g.consecutive_passes, roots, keep), sv.nodes)]
+        results = sorted((r for p in parts for r in p[0]), key=lambda r: (r.upper_bound, -r.value))
+        depth = min(p[1] for p in parts)
+        exact = all(p[2] for p in parts)
+        margin = g.scores["me"] - g.scores["opp"]
+
+        def describe(b: Board, m: tuple, who: str) -> dict:
+            if m[0] == "pass":
+                return {"player": who, "kind": "pass", "word": "", "score": 0}
+            dd = describe_move(b, m[2])
+            dd.update(player=who, kind="play", score=m[1])
+            return dd
+
+        rows = []
+        for r in results[:max(keep, 1)]:
+            row = describe(board, r.move, "me")
+            row.update(exchanged="", leave=_rest(me, r.move[3]), value=r.value, final_margin=margin + r.value,
+                       upper_bound=r.upper_bound)
+            line, b = [], board.copy()
+            who = "me"
+            for m in (r.move,) + tuple(r.pv):
+                line.append(describe(b, m, who))
+                if m[0] == "play":
+                    b.apply(Placement(*t) for t in m[2])
+                who = "opp" if who == "me" else "me"
+            row["line"] = line[1:]                        # efter mitt drag
+            rows.append(row)
+        out = {"moves": rows, "exact": exact, "depth": depth, "seconds": round(time.time() - t0, 1),
+               "total_moves": len(roots), "opp_rack": opp, "max_seconds": seconds,
+               "nodes": sum(p[4] for p in parts)}
+        self._threat_cache[key] = out
+        while len(self._threat_cache) > 32:
+            self._threat_cache.popitem(last=False)
+        return out
+
+    # --- motståndarens bästa svar ---
+    def threats(self, g: Game, placements, s: Settings, samples: int = 140) -> dict:
+        """Motståndarens bästa svar efter 'placements' (mitt drag; tomt = nuvarande
+        bräde), med exakt chans att motståndarens hand räcker till varje drag."""
+        rules = self.rules
+        board = g.board(rules)
+        unseen = unseen_tiles(rules, board, g.rack)           # kastar vid felinmatning
+        my_score = None
+        if placements:
+            res = board.evaluate(placements)
+            hard = [e for e in res.errors if "upptagen" in e or "utanför" in e]
+            if hard:
+                raise ValueError("; ".join(hard))
+            my_score = res.score
+            board.apply(placements)
+        k = min(rules.rack_size, sum(unseen.values()))
+        tiles = tuple(sorted((r, c, t.letter, t.blank) for r, c, t in board.tiles()))
+        stamp = self.dicts.stamp(g.dict_mode)
+        key = (tuple(g.layout), tiles, tuple(sorted(unseen.items())), g.dict_mode, stamp, samples)
+        hit = self._threat_cache.get(key)
+        if hit is None:
+            seed = zlib.crc32(repr(key[1:3]).encode())
+            racks = sample_racks(sorted(unseen.elements()), k, samples, seed)
+            n = self.n_workers(s)
+            if n > 1 and len(racks) > 1:
+                ex = self.pool(n).executor((g.dict_mode, stamp))
+                futs = [ex.submit(_worker_threats, tuple(g.layout), tiles, racks[i::n], g.dict_mode, stamp, rules)
+                        for i in range(n) if racks[i::n]]
+                best, per_rack = {}, []
+                for f in futs:
+                    b, pr = f.result()
+                    per_rack += pr
+                    for kk, v in b.items():
+                        if kk not in best or v[0] > best[kk][0]:
+                            best[kk] = v
+            else:
+                best, per_rack = find_moves(board, racks, self.dicts.get(g.dict_mode))
+            hit = (best, per_rack)
+            self._threat_cache[key] = hit
+            while len(self._threat_cache) > 32:
+                self._threat_cache.popitem(last=False)
+        best, per_rack = hit
+        out = summarize(board, unseen, k, best, per_rack, my_score)
+        out["bag_empty"] = sum(unseen.values()) <= rules.rack_size
+        return out

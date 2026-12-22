@@ -1,7 +1,9 @@
 """FastAPI-app: API för matcher, ordlista och analys + statiska webbfiler."""
 from __future__ import annotations
 
+import math
 import threading
+from collections import Counter
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -15,6 +17,9 @@ from wfengine.dictionary import (ADDED_FILE, ADDED_STRICT_FILE, BASE_FILES, DEFA
                                  MODES, REMOVED_FILE, REMOVED_STRICT_FILE)
 from wfengine.evaluation import load_sim_config
 from wfengine.game import PLAYERS, Game, GameStore, interpret_word
+from wfengine.board import Placement
+from server.search import SearchManager
+from wfengine.threats import likely_rack
 from wfengine.tiles import TileCountError
 
 from .simjobs import BudgetError, Settings, SettingsStore, SimManager
@@ -115,6 +120,17 @@ class SimInput(BaseModel):
     settings: Settings | None = None     # None = sparade inställningar
 
 
+class PlacementIn(BaseModel):
+    row: int
+    col: int
+    letter: str
+    blank: bool = False
+
+
+class ThreatInput(BaseModel):
+    placements: list[PlacementIn] = []   # mitt drag; tomt = nuvarande bräde
+
+
 def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None = None,
                sim_workers: int | None = None) -> FastAPI:
     """sim_workers: antal processer för simuleringen (1 = i serverprocessen,
@@ -127,6 +143,7 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
     sim_cfg = load_sim_config()
     settings = SettingsStore(store.dir.parent / "settings.json", sim_cfg.get("defaults", {}))
     sims = SimManager(rules, sim_cfg, dicts, dict_dir, workers=sim_workers)
+    searches = SearchManager()
 
     @asynccontextmanager
     async def lifespan(_app):
@@ -159,7 +176,24 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
         d["game_over"] = g.game_over_reason(rules)
         d["dict_missing"] = not dicts.base_exists(g.dict_mode)
         d["to_move"] = g.to_move
+        d["opponent_rack"] = opponent_rack_info(d["tile_status"])
         return d
+
+    def opponent_rack_info(ts: dict) -> dict | None:
+        """Motståndarens troligaste hand och chans per bokstav (ur de osedda)."""
+        if ts.get("error") or not ts.get("unseen"):
+            return None
+        unseen = Counter(ts["unseen"])
+        n = sum(unseen.values())
+        k = min(rules.rack_size, n)
+        rack, p = likely_rack(unseen, k)
+        letters = []
+        for ch, cnt in unseen.items():
+            p1 = 1 - math.comb(n - cnt, k) / math.comb(n, k)
+            letters.append({"letter": ch, "p_any": round(100 * p1, 1), "expected": round(k * cnt / n, 2)})
+        letters.sort(key=lambda x: -x["p_any"])
+        return {"rack": rack, "rack_prob": round(100 * p, 3), "size": k, "known": n <= rules.rack_size,
+                "letters": letters}
 
     def check_word(g: Game, w: WordInput) -> dict:
         """Placeringar, poäng, ord och varningar för ett inmatat ord."""
@@ -214,6 +248,7 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
                 "size": rules.size, "start": rules.start, "rack_size": rules.rack_size,
                 "standard_layout": rules.standard_layout, "unverified": rules.unverified,
                 "bonus_counts": rules.bonus_counts,
+                "endgame_seconds": float(sim_cfg.get("endgame", {}).get("max_seconds", 30)),
                 "dict_modes": MODES,
                 "dict_available": {m: dicts.base_exists(m) for m in MODES}}
 
@@ -366,6 +401,28 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
             notes.append("Ordlistan saknas – kör python scripts/fetch_saldo.py")
         return {"moves": out, "total_plays": len(plays), "notes": notes}
 
+    @app.post("/api/games/{gid}/search")
+    def search(gid: str):
+        """Startar sökning efter mina bästa ord; läget hämtas med GET /api/search/{job}."""
+        g = get_game(gid)
+        if not g.rack:
+            raise HTTPException(400, "Fyll i din hand först")
+        if not dicts.base_exists(g.dict_mode):
+            raise HTTPException(400, "Ordlistan saknas – kör python scripts/fetch_saldo.py")
+        status = g.tile_status(rules)
+        notes = [status["error"]] if status["error"] else []
+        board = g.board(rules)
+        tiles = tuple(sorted((r, c, t.letter, t.blank) for r, c, t in board.tiles()))
+        key = (gid, g.rack, tiles, g.dict_mode, dicts.stamp(g.dict_mode))
+        return searches.start(key, board, g.rack, lambda: dicts.get(g.dict_mode), notes)
+
+    @app.get("/api/search/{job}")
+    def search_status(job: str):
+        st = searches.get(job)
+        if st is None:
+            raise HTTPException(404, "Sökningen finns inte")
+        return st
+
     # --- inställningar och simulering ---------------------------------------------
     @app.get("/api/settings")
     def get_settings():
@@ -394,6 +451,33 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
         except BudgetError as e:
             raise HTTPException(400, str(e))
         return {"job": job_id, "notes": notes, "estimate": est, **sim.snapshot()}
+
+    @app.post("/api/games/{gid}/endgame")
+    def endgame(gid: str):
+        """Exakt slutspel när påsen är tom (tar högst endgame.max_seconds)."""
+        g = get_game(gid)
+        if not dicts.base_exists(g.dict_mode):
+            raise HTTPException(400, "Ordlistan saknas – kör python scripts/fetch_saldo.py")
+        try:
+            return sims.endgame(g, settings.load())
+        except TileCountError as e:
+            raise HTTPException(400, f"Felinmatat: {e}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/games/{gid}/threats")
+    def threats(gid: str, body: ThreatInput):
+        """Motståndarens 5 bästa svar (poäng) med chans i procent."""
+        g = get_game(gid)
+        if not dicts.base_exists(g.dict_mode):
+            raise HTTPException(400, "Ordlistan saknas – kör python scripts/fetch_saldo.py")
+        pl = [Placement(p.row, p.col, p.letter.upper(), p.blank) for p in body.placements]
+        try:
+            return sims.threats(g, pl, settings.load())
+        except TileCountError as e:
+            raise HTTPException(400, f"Felinmatat: {e}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
 
     @app.get("/api/games/{gid}/estimate")
     def estimate(gid: str):

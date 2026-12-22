@@ -59,16 +59,12 @@ def test_custom_layout_validated(client):
     assert r.status_code == 400
 
 
-def test_bonus_counts_required(client):
+def test_bonus_counts_are_free(client):
     cfg = client.get("/api/config").json()
     assert cfg["bonus_counts"] == {"d": 24, "t": 20, "D": 12, "T": 8}
-    r = client.post("/api/games", json={"name": "x", "layout": ["." * 15] * 15})
-    assert r.status_code == 400
-    assert "DL: 0/24 (24 saknas)" in r.json()["detail"] and "TW: 0/8 (8 saknas)" in r.json()["detail"]
-    lay = [list(row) for row in cfg["standard_layout"]]
-    lay[7][7] = "T"                                    # en TW för mycket
-    r = client.post("/api/games", json={"name": "x", "layout": ["".join(x) for x in lay]})
-    assert r.status_code == 400 and "TW: 9/8 (1 för många)" in r.json()["detail"]
+    # Antalet bonusrutor spärrar inte: färre och fler än standard godkänns.
+    assert client.post("/api/games", json={"name": "x", "layout": ["." * 15] * 15}).status_code == 200
+    assert client.post("/api/games", json={"name": "x", "layout": ["T" * 15] * 15}).status_code == 200
     assert client.post("/api/games", json={"name": "x", "layout": std_with_tl_at(7, 6)}).status_code == 200
 
 
