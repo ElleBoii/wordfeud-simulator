@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -535,7 +535,22 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
     # --- webbfiler --------------------------------------------------------------
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html")
+        """index.html med versionsnummer på app.js/style.css (filernas ändringstid),
+        så att webbläsaren alltid hämtar nya filer efter en uppdatering."""
+        html = (STATIC / "index.html").read_text(encoding="utf-8")
+        for name in ("app.js", "style.css"):
+            v = int((STATIC / name).stat().st_mtime)
+            html = html.replace(f"/static/{name}\"", f"/static/{name}?v={v}\"")
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    @app.middleware("http")
+    async def no_stale_static(request, call_next):
+        """Webbläsaren ska alltid fråga efter nya versioner av sidans filer
+        (annars kan en gammal app.js ligga kvar efter en uppdatering)."""
+        response = await call_next(request)
+        if request.url.path.startswith("/static/"):
+            response.headers["Cache-Control"] = "no-cache"
+        return response
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
     return app

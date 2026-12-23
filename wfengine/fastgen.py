@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 
+from . import native
 from .board import Board
 from .dictionary import Dictionary
 from .rules import BLANK, LETTER_MULT, WORD_MULT
@@ -202,7 +203,23 @@ def _gen(cells, vals, lm, wm, dictionary, rack: Counter, values, size, start, em
 def scored_plays(board: Board, rack: str, dictionary: Dictionary, progress=None) -> list[tuple[int, tuple]]:
     """Alla lagliga läggningar som (poäng, ((rad, kol, bokstav, blank), ...)).
     Varje drag förekommer exakt en gång. progress(out) anropas efter varje rad
-    (2 × storlek gånger) med de drag som hittats hittills."""
+    (2 × storlek gånger) med de drag som hittats hittills.
+
+    Används C++-motorn (wfengine/native.py) om den är byggd och ordgrafen klar;
+    den ger samma drag och poäng, och progress anropas då en gång på slutet."""
+    if not rack:
+        return []
+    if native.enabled():
+        out = native.scored_plays(board, rack, dictionary)
+        if out is not None:
+            if progress is not None:
+                progress(out)
+            return out
+    return python_scored_plays(board, rack, dictionary, progress)
+
+
+def python_scored_plays(board: Board, rack: str, dictionary: Dictionary, progress=None) -> list[tuple[int, tuple]]:
+    """Ren Python-version (referens för C++-motorn)."""
     if not rack:
         return []
     rules = board.rules

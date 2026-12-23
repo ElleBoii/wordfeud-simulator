@@ -369,7 +369,14 @@ async function viewGame(id) {
                 <select id="st-plies">${PLIES.map(p => `<option value="${p}">${pliesName(p)}</option>`).join("")}</select></label>
               <label>Motståndare <select id="st-opp">
                 <option value="perfect">Perfekt</option><option value="human">Mänsklig</option></select></label>
-              <span class="grow"></span>
+            </div>
+            <div class="row simbar">
+              <label class="limit" title="Utan bock körs så många iterationer som hinns inom tidsgränsen">
+                <input type="checkbox" id="st-limit"> Begränsa antal iterationer</label>
+              <span id="st-iterwrap" class="hidden"><input type="number" id="st-iter" min="1" class="score" placeholder="antal">
+                <span class="muted small" id="st-itermax"></span></span>
+            </div>
+            <div class="row simbar">
               <button class="primary" id="simulate">Simulera</button>
               <button id="simstop" class="hidden">Stoppa</button>
             </div>
@@ -377,8 +384,6 @@ async function viewGame(id) {
               <summary>Avancerat</summary>
               <div class="row">
                 <label>Kandidater <input type="number" id="st-cand" min="1" max="60" class="score"></label>
-                <label title="Tomt = så många som ryms inom tidsgränsen">Iterationer <input type="number" id="st-iter" min="0" class="score" placeholder="max"></label>
-                <span class="muted" id="st-itermax"></span>
               </div>
               <div class="row">
                 <label>Sortera <select id="st-sort">
@@ -700,7 +705,12 @@ function bindGame() {
   document.querySelectorAll(".tab").forEach(b => b.onclick = () => setTab(b.dataset.tab));
   $("#simulate").onclick = simulate;
   $("#simstop").onclick = () => stopSim(false);
-  ["#st-opp", "#st-plies", "#st-cand", "#st-iter", "#st-sort", "#inclex", "#st-prune", "#st-seed", "#st-workers"]
+  $("#st-limit").addEventListener("change", () => {
+    const on = $("#st-limit").checked;
+    $("#st-iterwrap").classList.toggle("hidden", !on);
+    if (on) $("#st-iter").focus();
+  });
+  ["#st-opp", "#st-plies", "#st-limit", "#st-cand", "#st-iter", "#st-sort", "#inclex", "#st-prune", "#st-seed", "#st-workers"]
     .forEach(sel => $(sel).addEventListener("change", saveSettings));
   const sp = $("#showpoints");
   sp.checked = false;                                  // alltid avkryssad från början
@@ -857,7 +867,11 @@ async function loadSettings() {
   $("#st-opp").value = st.opponent_model;
   $("#st-plies").value = String(st.plies);
   $("#st-cand").value = st.candidates;
-  $("#st-iter").value = st.iterations || "";
+  // "Begränsa antal iterationer" är alltid avbockad från början (= så många som hinns).
+  $("#st-limit").checked = false;
+  $("#st-iter").value = "";
+  $("#st-iterwrap").classList.add("hidden");
+  if (st.iterations) saveSettings();
   $("#st-sort").value = st.sort;
   $("#inclex").checked = st.include_exchanges;
   $("#st-prune").checked = st.prune;
@@ -872,7 +886,7 @@ async function saveSettings(e) {
   st.opponent_model = $("#st-opp").value;
   st.plies = +$("#st-plies").value;
   st.candidates = Math.min(60, Math.max(1, Math.round(+$("#st-cand").value || 15)));
-  st.iterations = Math.max(0, Math.round(+$("#st-iter").value || 0));
+  st.iterations = $("#st-limit").checked ? Math.max(0, Math.round(+$("#st-iter").value || 0)) : 0;
   st.sort = $("#st-sort").value;
   st.include_exchanges = $("#inclex").checked;
   st.prune = $("#st-prune").checked;

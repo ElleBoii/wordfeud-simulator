@@ -6,7 +6,16 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
 - Fas 1 (klar): `wfengine/` – regler (config/rules_sv.json, verifierade utom standardlayout), ordlista + DAWG (lägen normal/strikt), bräde, poäng, draggenerering, osedda brickor, matchslutsregler i ren Python.
 
 - Fas 2 (klar): `wfengine/game.py` (matchtillstånd, ångra, lagring i games/), `server/` (FastAPI + vanilla JS i server/static). Analys = statisk rankning efter poäng.
-- Fas 3 (C++) är uppskjuten. Ingen C++-kompilator är installerad (kräver Visual Studio Build Tools + pybind11).
+- Fas 3 (C++), steg 1 klart: draggenerering med poäng i C++ (`wfcore/`).
+  - `gaddag.hpp`: GADDAG byggd med inkrementell minimering (~1 M noder, ~6 s). Sparas i `dict/cache/` med kontrollsumma av orden; läses på ~0,5 s.
+  - `movegen.hpp`: Gordons algoritm, poäng under genereringen. Ger samma drag och poäng som `fastgen.python_scored_plays` (tests/test_native.py).
+  - `module.cpp`: pybind11-modul `wfengine/_wfcore*.pyd`. `wfengine/native.py` laddar den.
+  - `fastgen.scored_plays` använder C++ automatiskt. Saknas modulen, eller är `WF_NATIVE=0` satt, används Python.
+  - Grafen väntas alltid in (ingen tillfällig Python-reserv), eftersom motorerna ger dragen i olika ordning och simuleringen ska vara deterministisk.
+  - `Dictionary.version` ökar vid ändring, och grafen byggs då om.
+  - Uppmätt: draggenerering 16–57× snabbare, simulering 5–6× fler iterationer, slutspel ~10× snabbare.
+  - Flaskhalsen är nu Python-koden runt omkring: leave-värdering per drag, rollout-loopen och slutspelets sökning.
+  - Nästa steg: flytta dem till C++, sedan WebAssembly för iPhone.
 - Fas 4 (klar, ren Python): Monte Carlo-simulering.
   - `wfengine/fastgen.py`: draggenerering med inbyggd poäng, ~3× snabbare, korstestad mot movegen.
   - `wfengine/evaluation.py`: leave-värde och vinstmodell v1, parametrar i `config/sim_sv.json`.
@@ -33,6 +42,7 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
 ## Kommandon
 - Starta: `python -m server` (port 8000, skriver ut LAN-adress för mobilen)
 - Beroenden: `python -m pip install fastapi uvicorn httpx pytest`
+- Bygg C++-motorn: `python scripts/build_core.py` (kräver VS Build Tools 2022 + `python -m pip install pybind11 setuptools`)
 - Tester: `python -m pytest -q`  (brute force-korstest av draggenerering ingår, ~20 s)
 - Hämta ordlista: `python scripts/fetch_saldo.py` → dict/words.txt + dict/words_strict.txt (SALDOM, CC BY 4.0)
 - Demo/prestanda: `python scripts/demo.py ARSTL?E [normal|strikt]`

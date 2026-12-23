@@ -29,6 +29,7 @@ dict/words.txt
 dict/words_strict.txt
 # Kompilerad ordlista (byggs automatiskt)
 dict/*.bin
+dict/cache/
 # OBS: dict/added*.txt och dict/removed*.txt (dina rättelser) versionshanteras.
 
 # --- Editor / OS ---

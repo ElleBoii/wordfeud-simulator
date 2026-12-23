@@ -186,3 +186,15 @@ table.moves.live tbody { opacity: .85; }
 .endgame.hidden, #simwrap.hidden { display: none; }
 .endgame .tablewrap { margin-top: 6px; }
 .egline { margin-top: 6px; padding: 6px 8px; background: #f3f6fb; border-radius: 6px; line-height: 1.5; }
+
+/* --- begränsa iterationer --- */
+.simbar .limit { white-space: nowrap; }
+#st-iterwrap.hidden { display: none; }
+
+/* vald flik: ingen mörk knappbakgrund (läsbar text) */
+.tabs .tab, .tabs .tab.on { background: none; box-shadow: none; }
+.tabs .tab.on { color: var(--accent); }
+
+/* simuleringens inställningar: en rad per sak, knappen sist */
+.simbar { align-items: center; margin-top: 6px; }
+.simbar:first-child { margin-top: 0; }

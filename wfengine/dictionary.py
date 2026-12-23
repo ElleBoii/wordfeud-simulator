@@ -132,6 +132,7 @@ class Dictionary:
         self.base_words: frozenset[str] = frozenset(self.words)
         self.root = build_dawg(self.words)
         self._source: tuple | None = None   # (dict_dir, alphabet, max_len) vid load()
+        self.version = 0                     # ökar vid varje ändring (C++-grafen byggs då om)
 
     def __contains__(self, word: str) -> bool:
         return word in self.words
@@ -164,6 +165,7 @@ class Dictionary:
         node.final = True
         self.words.add(word)
         self.root = root
+        self.version += 1
 
     def discard(self, word: str) -> None:
         if word not in self.words:
@@ -177,6 +179,7 @@ class Dictionary:
         node.final = False
         self.words.discard(word)
         self.root = root
+        self.version += 1
 
     def refresh_word(self, word: str) -> None:
         """Räknar om om ett ord ska vara med, utifrån grundlistan och rättelsefilerna."""
