@@ -10,7 +10,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from wfengine import Dictionary, add_word, generate_moves, load_rules, rack_after, remove_word
 from wfengine.dictionary import (ADDED_FILE, ADDED_STRICT_FILE, BASE_FILES, DEFAULT_DICT_DIR,
@@ -125,6 +125,10 @@ class PlacementIn(BaseModel):
     col: int
     letter: str
     blank: bool = False
+
+
+class WinChanceInput(BaseModel):
+    games: int | None = Field(None, ge=1, le=100_000)   # None = config (500)
 
 
 class ThreatInput(BaseModel):
@@ -249,6 +253,7 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
                 "standard_layout": rules.standard_layout, "unverified": rules.unverified,
                 "bonus_counts": rules.bonus_counts,
                 "endgame_seconds": float(sim_cfg.get("endgame", {}).get("max_seconds", 30)),
+                "winchance_games": int(sim_cfg.get("winchance", {}).get("games", 500)),
                 "dict_modes": MODES,
                 "dict_available": {m: dicts.base_exists(m) for m in MODES}}
 
@@ -451,6 +456,34 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
         except BudgetError as e:
             raise HTTPException(400, str(e))
         return {"job": job_id, "notes": notes, "estimate": est, **sim.snapshot()}
+
+    @app.post("/api/games/{gid}/winchance")
+    def winchance(gid: str, body: WinChanceInput | None = None):
+        """Startar fliken Vinstchans: N hela partier med perfekt spel från ställningen nu."""
+        g = get_game(gid)
+        if not dicts.base_exists(g.dict_mode):
+            raise HTTPException(400, "Ordlistan saknas – kör python scripts/fetch_saldo.py")
+        try:
+            return sims.winchance(g, settings.load(), body.games if body else None).snapshot()
+        except TileCountError as e:
+            raise HTTPException(400, f"Felinmatat: {e}")
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/winchance/{job}")
+    def winchance_status(job: str):
+        j = sims.wc_jobs.get(job)
+        if j is None:
+            raise HTTPException(404, "Beräkningen finns inte")
+        return j.snapshot()
+
+    @app.post("/api/winchance/{job}/stop")
+    def winchance_stop(job: str):
+        j = sims.wc_jobs.get(job)
+        if j is None:
+            raise HTTPException(404, "Beräkningen finns inte")
+        j.stop()
+        return j.snapshot()
 
     @app.post("/api/games/{gid}/endgame")
     def endgame(gid: str):

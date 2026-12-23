@@ -18,6 +18,9 @@ async function api(method, path, body) {
   if (!res.ok) {
     let msg = data.detail;
     if (Array.isArray(msg)) msg = msg.map(d => d.msg).join("; ");
+    // FastAPI:s standardsvar när adressen inte finns alls = servern är äldre än sidan.
+    if (res.status === 404 && msg === "Not Found")
+      msg = "Servern kör en äldre version än sidan. Starta om den (Ctrl+C och sedan python -m server) och ladda om sidan.";
     throw new Error(msg || `Fel ${res.status}`);
   }
   return data;
@@ -301,6 +304,7 @@ const S = {};   // tillstånd för matchvyn
 
 async function viewGame(id) {
   stopSim();
+  stopWin(true);
   Object.assign(S, { id, game: null, sel: null, player: "me", preview: null, points: null, chosen: null, ex: null,
                      sim: null, simNote: null, estimate: null, threats: null, threatGhost: null,
                      tab: store.get("tab", "points") });
@@ -352,6 +356,7 @@ async function viewGame(id) {
           <div class="tabs" role="tablist">
             <button class="tab" data-tab="points" role="tab">Bästa ord</button>
             <button class="tab" data-tab="sim" role="tab">Simulering</button>
+            <button class="tab" data-tab="win" role="tab">Vinstchans</button>
           </div>
           <div id="chosenbar" class="chosenbar hidden"></div>
           <div id="tab-points" class="tabpane">
@@ -361,6 +366,7 @@ async function viewGame(id) {
             </div>
             <div id="points"></div>
           </div>
+          <div id="tab-win" class="tabpane hidden"><div id="winbox"></div></div>
           <div id="tab-sim" class="tabpane hidden">
             <div id="endgame" class="endgame hidden"></div>
             <div id="simwrap">
@@ -451,6 +457,7 @@ function renderGame() {
   renderLog();
   renderPreview();
   renderEndgame();
+  if (S.tab === "win" && (!S.win || S.win.error)) renderWin();   // t.ex. handen fylldes i
 }
 
 function renderBoard() {
@@ -534,6 +541,7 @@ async function refreshGame(g) {
     S.estimate = null;                         // ställningen har ändrats
     S.threatGhost = null;
     S.endgame = null;
+    stopWin(true);                             // ställningen har ändrats
     renderEstimate();
     if (S.tab === "sim") refetchEstimate();
     reloadPoints();
@@ -776,7 +784,9 @@ function setTab(t) {
   document.querySelectorAll(".tab").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   $("#tab-points").classList.toggle("hidden", t !== "points");
   $("#tab-sim").classList.toggle("hidden", t !== "sim");
+  $("#tab-win").classList.toggle("hidden", t !== "win");
   if (t === "sim" && !S.estimate) fetchEstimate();
+  if (t === "win") renderWin();
 }
 
 // --- Bästa ord (efter poäng), söks i bakgrunden med delresultat ---
@@ -1161,6 +1171,108 @@ async function runEndgame() {
   }
   clearInterval(tick);
   renderEndgame();
+}
+
+// --- Vinstchans: hela partier från ställningen just nu ---
+function renderWin() {
+  const box = $("#winbox");
+  if (!box) return;
+  const w = S.win, g = S.game;
+  const turn = g.to_move === "me" ? "din" : (g.opponent ? esc(g.opponent) + "s" : "motståndarens");
+  if (!S.winGames) S.winGames = CFG.winchance_games || 500;
+  const intro = `<p class="muted small">Spelar hela partier härifrån till slutet, där både du och motståndaren spelar perfekt.
+    Motståndarens brickor och påsen slumpas ur de osedda brickorna. Det är ${turn} tur.</p>`;
+  // Saknas något som behövs: säg vad, i stället för att låta knappen ge ett fel.
+  const missing = g.game_over ? "Matchen är slut, så det finns ingen vinstchans att räkna ut."
+    : !g.rack ? "Fyll i dina brickor under ”Min hand” för att kunna beräkna vinstchansen."
+    : g.tile_status.error ? "Brickorna stämmer inte: " + g.tile_status.error : "";
+  if (!w || (w.error && !w.job)) {
+    const problem = missing || (w && w.error ? "Kunde inte beräkna vinstchansen: " + w.error : "");
+    box.innerHTML = `${intro}${problem ? `<div class="problem">${esc(problem)}</div>` : ""}
+      <div class="row">${gamesField()}<button class="primary" id="wcrun" ${missing ? "disabled" : ""}>${w && w.error && !missing ? "Försök igen" : "Beräkna vinstchans"}</button></div>`;
+    if (!missing) $("#wcrun").onclick = startWin;
+    bindGamesField();
+    return;
+  }
+  const running = w.status === "running" || w.status === "pending";
+  const pct = w.target ? Math.min(100, 100 * w.n / w.target) : 0;
+  const state = running ? "Simulering pågår…" : w.status === "stopped" ? "Avbruten" : w.status === "error" ? "Fel" : "Klar";
+  const result = w.win != null ? `
+    <div class="winres">
+      <div class="winbig ${w.win >= 50 ? "okc" : "error"}">${String(w.win.toFixed(0))} %</div>
+      <div class="small">vinstchans${w.win_se != null ? ` <span class="muted">(±${sv(w.win_se.toFixed(1))})</span>` : ""}</div>
+      <div class="bar big"><i style="width:${w.win}%"></i></div>
+      <div class="muted small">${w.wins} vinster · ${w.losses} förluster${w.ties ? ` · ${w.ties} oavgjorda` : ""} ·
+        slutmarginal i snitt ${w.margin > 0 ? "+" : ""}${Math.round(w.margin)}</div>
+    </div>` : "";
+  const note = w.status === "stopped" && w.n
+    ? `<div class="warn small">Avbruten efter ${w.n} av ${w.target} partier – vinstchansen bygger på dessa ${w.n}.</div>`
+    : w.status === "stopped" ? `<div class="muted small">Avbruten innan något parti hann bli klart.</div>` : "";
+  box.innerHTML = `${intro}
+    <div class="simstatus">
+      <span>${state} · ${w.n}/${w.target} partier · ${sv(w.elapsed)} s</span>
+      ${running ? `<div class="progress"><i style="width:${pct}%"></i></div>` : ""}
+    </div>
+    ${w.error ? `<div class="error">${esc(w.error)}</div>` : ""}
+    ${result}${note}
+    <div class="row" style="margin-top:8px">${running
+      ? `<button id="wcstop">Avbryt</button>`
+      : `${gamesField()}<button class="primary" id="wcrun">Beräkna igen</button>`}</div>`;
+  if (running) $("#wcstop").onclick = () => stopWin(false);
+  else { $("#wcrun").onclick = startWin; bindGamesField(); }
+}
+
+// Antal partier: 500 från början (config), går att ändra; gäller tills sidan laddas om.
+function gamesField() {
+  return `<label title="Fler partier ger säkrare resultat men tar längre tid">Antal partier
+    <input type="number" id="wcgames" class="score" min="1" max="100000" value="${S.winGames}"></label>`;
+}
+
+function bindGamesField() {
+  const f = $("#wcgames");
+  if (!f) return;
+  f.onchange = () => {
+    const n = Math.round(+f.value);
+    S.winGames = n >= 1 ? Math.min(100000, n) : (CFG.winchance_games || 500);
+    f.value = S.winGames;
+  };
+}
+
+async function startWin() {
+  const f = $("#wcgames");
+  if (f) f.onchange();                       // ta med ett nyss inskrivet värde
+  stopWin(true);
+  const gid = S.id;
+  try {
+    S.win = await api("POST", `/api/games/${gid}/winchance`, { games: S.winGames });
+    renderWin();
+    pollWin();
+  } catch (e) { S.win = { error: e.message }; renderWin(); }
+}
+
+function pollWin() {
+  S.winTimer = setTimeout(async () => {
+    const job = S.win && S.win.job;
+    if (!job) return;
+    let r;
+    try { r = await api("GET", `/api/winchance/${job}`); }
+    catch (e) { S.winTimer = null; return; }
+    if (!S.win || S.win.job !== job) return;
+    S.win = r;
+    renderWin();
+    if (r.status === "running" || r.status === "pending") pollWin(); else S.winTimer = null;
+  }, 500);
+}
+
+function stopWin(forget = false) {
+  if (S.winTimer) { clearTimeout(S.winTimer); S.winTimer = null; }
+  const w = S.win;
+  if (w && w.job && (w.status === "running" || w.status === "pending")) {
+    api("POST", `/api/winchance/${w.job}/stop`).then(r => {
+      if (!forget && S.win && S.win.job === r.job) { S.win = r; renderWin(); pollWin(); }
+    }).catch(() => {});
+  }
+  if (forget) { S.win = null; renderWin(); }
 }
 
 // --- motståndarens bästa svar ---

@@ -214,6 +214,32 @@ def rollout(ctx: SimContext, cand: Move, iteration: int, dictionary: Dictionary,
     return win.win_prob(margin_f, unseen, st.to_move == ME), margin_f
 
 
+def playout(ctx: SimContext, to_move: int, iteration: int, dictionary: Dictionary,
+            leave: LeaveModel, win: WinModel, board: Board | None = None) -> tuple[float, float]:
+    """Spelar ett helt parti från ställningen just nu (spelaren to_move börjar),
+    med perfekt spel för båda. Ger (vinst 1 / oavgjort 0,5 / förlust 0, marginal).
+    Motståndarens hand och påsen slumpas ur de osedda brickorna per iteration."""
+    rules = ctx.rules
+    opp_rack, bag = deal(ctx, iteration)
+    st = State(board.copy() if board is not None else ctx.board(), [ctx.rack, opp_rack], bag,
+               list(ctx.scores), ctx.passes, to_move)
+    rng = random.Random(iteration_rng(ctx.seed, iteration).random())
+    for _ in range(END_PLIES):
+        if st.over:
+            break
+        p = st.to_move
+        ch = choose(st.board, st.racks[p], len(st.bag), dictionary, leave, rules, PERFECT, rng,
+                    ctx.human_top_n, ctx.human_temperature)
+        apply_choice(st, ch, rules, rng)
+    margin = st.scores[ME] - st.scores[OPP]
+    if st.over:
+        return (1.0 if margin > 0 else 0.5 if margin == 0 else 0.0), float(margin)
+    bag_empty = not st.bag                       # taket END_PLIES nått (sällsynt)
+    margin_f = margin + leave.value(st.racks[ME], bag_empty) - leave.value(st.racks[OPP], bag_empty)
+    unseen = len(st.bag) + len(st.racks[OPP])
+    return win.win_prob(margin_f, unseen, st.to_move == ME), margin_f
+
+
 # --- kandidater ----------------------------------------------------------------
 
 def static_value(m: Move, rules: Rules, leave: LeaveModel, bag_len: int) -> float:

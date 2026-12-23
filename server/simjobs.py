@@ -26,7 +26,7 @@ from wfengine.evaluation import LeaveModel
 from wfengine.game import Game
 from wfengine.rules import Rules
 from wfengine.sim import HUMAN, PERFECT, SimContext, select_candidates
-from wfengine.simrunner import Simulation, SimSettings, WorkerPool, _worker_endgame, _worker_threats, auto_workers
+from wfengine.simrunner import Simulation, SimSettings, WinChance, WorkerPool, _worker_endgame, _worker_threats, auto_workers
 from wfengine.endgame import Solver, root_moves, _remove as _rest
 from wfengine.threats import describe_move, find_moves, sample_racks, summarize
 from wfengine.tiles import unseen_tiles
@@ -99,6 +99,7 @@ class SimManager:
         self.fixed_workers = workers           # None = från inställningarna
         self.jobs: dict[str, tuple[str, Simulation]] = {}   # id -> (match-id, sim)
         self.current: str | None = None
+        self.wc_jobs: dict[str, WinChance] = {}               # fliken Vinstchans
         self._pool: WorkerPool | None = None
         self._lock = threading.Lock()
         self._cal_cache: OrderedDict[tuple, Calibration] = OrderedDict()
@@ -125,6 +126,7 @@ class SimManager:
 
     def shutdown(self) -> None:
         self.stop_all()
+        self.stop_winchance()
         if self._pool is not None:
             self._pool.shutdown()
 
@@ -190,6 +192,10 @@ class SimManager:
         for _, sim in self.jobs.values():
             sim.stop()
 
+    def stop_winchance(self) -> None:
+        for job in self.wc_jobs.values():
+            job.stop()
+
     def start(self, g: Game, s: Settings) -> tuple[str, Simulation, list[str], dict]:
         rules = self.rules
         ctx, cands, cal, bag, d = self._prepare(g, s)
@@ -234,6 +240,38 @@ class SimManager:
     def get(self, job_id: str) -> Simulation | None:
         hit = self.jobs.get(job_id)
         return hit[1] if hit else None
+
+    # --- vinstchans: hela partier från ställningen just nu ---
+    def winchance(self, g: Game, s: Settings, games: int | None = None) -> WinChance:
+        rules = self.rules
+        if g.game_over_reason(rules):
+            raise ValueError("Matchen är slut")
+        if not g.rack:
+            raise ValueError("Fyll i din hand först")
+        board = g.board(rules)
+        unseen = unseen_tiles(rules, board, g.rack)           # kastar vid felinmatning
+        opp_cfg = self.cfg.get("opponent", {})
+        ctx = SimContext(
+            rules=rules, layout=tuple(g.layout),
+            tiles=tuple((t["row"], t["col"], t["letter"], t["blank"]) for t in g.tiles),
+            rack=g.rack, unseen=tuple(sorted(unseen.elements())),
+            scores=(g.scores["me"], g.scores["opp"]), passes=g.consecutive_passes,
+            leave_cfg=self.cfg["leave"], win_cfg=self.cfg["winmodel"], opponent_model=PERFECT,
+            human_top_n=int(opp_cfg.get("human_top_n", 10)),
+            human_temperature=float(opp_cfg.get("human_temperature", 8.0)), plies=0, seed=s.seed)
+        target = games or int(self.cfg.get("winchance", {}).get("games", 500))
+        job = WinChance(ctx, 0 if g.to_move == "me" else 1, target, "wc-" + uuid.uuid4().hex[:10])
+        with self._lock:
+            self.stop_winchance()
+            self.wc_jobs = {k: v for k, v in self.wc_jobs.items() if v.status == "running"}
+            self.wc_jobs[job.job_key] = job
+        n = self.n_workers(s)
+        if n > 1:
+            target_fn, args = job.run_pool, (self.pool(n), g.dict_mode, self.dicts.stamp(g.dict_mode))
+        else:
+            target_fn, args = job.run_inline, (self.dicts.get(g.dict_mode),)
+        threading.Thread(target=target_fn, args=args, daemon=True).start()
+        return job
 
     # --- exakt slutspel ---
     def endgame(self, g: Game, s: Settings) -> dict:

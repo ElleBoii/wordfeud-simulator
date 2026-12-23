@@ -198,3 +198,12 @@ table.moves.live tbody { opacity: .85; }
 /* simuleringens inställningar: en rad per sak, knappen sist */
 .simbar { align-items: center; margin-top: 6px; }
 .simbar:first-child { margin-top: 0; }
+
+/* --- vinstchans --- */
+.winres { text-align: center; margin: 10px 0 4px; }
+.winbig { font-size: 2.6rem; font-weight: 700; line-height: 1.1; }
+.winres .bar.big { height: 10px; background: #eee; border-radius: 5px; overflow: hidden; margin: 8px auto; max-width: 320px; }
+.winres .bar.big i { display: block; height: 100%; background: #38a169; transition: width .4s; }
+
+/* tydligt meddelande om vad som saknas */
+.problem { margin: 6px 0; padding: 8px 10px; background: #fff4e5; border: 1px solid #f6c48a; border-radius: 6px; color: #7a4100; font-size: .9rem; }

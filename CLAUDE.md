@@ -35,8 +35,12 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
   - Rotdragen delas mellan processerna (`_worker_endgame`). Testat mot ren minimax (tests/test_endgame.py).
   - Fliken "Simulering" byter namn till "Slutspel" och visar lösningen i stället för Monte Carlo.
   - Små slutspel löses på sekunder; 6 mot 7 brickor hinns ofta inte exakt.
+- Fliken "Vinstchans":
+  - Spelar `winchance.games` (500) hela partier från ställningen just nu, oavsett vems tur det är, med perfekt spel för båda (`sim.playout`, `simrunner.WinChance`).
+  - API: `POST /api/games/{id}/winchance`, `GET /api/winchance/{job}`, `POST /api/winchance/{job}/stop`.
+  - Kan avbrytas; resultatet bygger då på de partier som hunnits. Egen jobblista (`SimManager.wc_jobs`), oberoende av den vanliga simuleringen.
 - Motståndarprofiler ska inte byggas (användarens beslut).
-- Gränssnitt: flikarna "Bästa ord" (efter poäng, laddas automatiskt) och "Simulering" (inställningar under "Avancerat").
+- Gränssnitt: flikarna "Bästa ord" (efter poäng, laddas automatiskt), "Simulering" (inställningar under "Avancerat") och "Vinstchans".
   - "Bästa ord" söks i bakgrunden (`server/search.py`, `POST /api/games/{id}/search`, `GET /api/search/{job}`); `fastgen.scored_plays(progress=...)` ger delresultat efter varje rad. Listan visas bara om "Visa listan" är ikryssad.
 
 ## Kommandon
