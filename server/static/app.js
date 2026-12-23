@@ -423,10 +423,10 @@ async function viewGame(id) {
             <span class="muted" id="dres"></span>
           </div>
         </div>
-        <div class="panel">
-          <h3>Draglogg</h3>
+        <details class="panel logpanel" id="logpanel">
+          <summary><h3>Draglogg <span class="muted small" id="logcount"></span></h3></summary>
           <div class="log" id="log"></div>
-        </div>
+        </details>
       </div>
     </div>`;
   bindGame();
@@ -501,6 +501,7 @@ function renderTiles() {
 function renderLog() {
   const log = S.game.log;
   const name = p => p === "me" ? "Jag" : (S.game.opponent || "Motståndare");
+  $("#logcount").textContent = log.length ? `(${log.length} drag)` : "";
   $("#log").innerHTML = log.length ? [...log].reverse().map(e => {
     const what = e.kind === "play" ? `<b class="mono">${esc(e.word)}</b> ${pos(e.row, e.col, e.horizontal)} – ${e.score} p`
       : e.kind === "pass" ? "pass"
@@ -1180,6 +1181,7 @@ function renderWin() {
   const w = S.win, g = S.game;
   const turn = g.to_move === "me" ? "din" : (g.opponent ? esc(g.opponent) + "s" : "motståndarens");
   if (!S.winGames) S.winGames = CFG.winchance_games || 500;
+  if (!S.winMargin) S.winMargin = CFG.winchance_margin || 3;
   const intro = `<p class="muted small">Spelar hela partier härifrån till slutet, där både du och motståndaren spelar perfekt.
     Motståndarens brickor och påsen slumpas ur de osedda brickorna. Det är ${turn} tur.</p>`;
   // Saknas något som behövs: säg vad, i stället för att låta knappen ge ett fel.
@@ -1196,16 +1198,18 @@ function renderWin() {
   }
   const running = w.status === "running" || w.status === "pending";
   const pct = w.target ? Math.min(100, 100 * w.n / w.target) : 0;
-  const state = running ? "Simulering pågår…" : w.status === "stopped" ? "Avbruten" : w.status === "error" ? "Fel" : "Klar";
+  const state = running ? "Simulering pågår…" : w.stopped_early ? "Klar i förtid" : w.status === "stopped" ? "Avbruten" : w.status === "error" ? "Fel" : "Klar";
   const result = w.win != null ? `
     <div class="winres">
-      <div class="winbig ${w.win >= 50 ? "okc" : "error"}">${String(w.win.toFixed(0))} %</div>
-      <div class="small">vinstchans${w.win_se != null ? ` <span class="muted">(±${sv(w.win_se.toFixed(1))})</span>` : ""}</div>
+      <div class="winbig ${w.win >= 50 ? "okc" : "error"}">${sv(w.win.toFixed(1))} %</div>
+      <div class="small">vinstchans${w.win_ci != null ? ` <span class="muted" title="95 % säkerhet">(±${sv(w.win_ci.toFixed(1))})</span>` : ""}</div>
       <div class="bar big"><i style="width:${w.win}%"></i></div>
       <div class="muted small">${w.wins} vinster · ${w.losses} förluster${w.ties ? ` · ${w.ties} oavgjorda` : ""} ·
         slutmarginal i snitt ${w.margin > 0 ? "+" : ""}${Math.round(w.margin)}</div>
     </div>` : "";
-  const note = w.status === "stopped" && w.n
+  const note = w.stopped_early
+    ? `<div class="okc small">Stabilt efter ${w.n} av ${w.target} partier – vinstchansen ligger inom ±${sv(w.margin_target)} procentenheter med 95 % säkerhet.</div>`
+    : w.status === "stopped" && w.n
     ? `<div class="warn small">Avbruten efter ${w.n} av ${w.target} partier – vinstchansen bygger på dessa ${w.n}.</div>`
     : w.status === "stopped" ? `<div class="muted small">Avbruten innan något parti hann bli klart.</div>` : "";
   box.innerHTML = `${intro}
@@ -1224,11 +1228,25 @@ function renderWin() {
 
 // Antal partier: 500 från början (config), går att ändra; gäller tills sidan laddas om.
 function gamesField() {
+  const m = sv(CFG.winchance_margin || 3), min = CFG.winchance_min_games || 100;
   return `<label title="Fler partier ger säkrare resultat men tar längre tid">Antal partier
-    <input type="number" id="wcgames" class="score" min="1" max="100000" value="${S.winGames}"></label>`;
+    <input type="number" id="wcgames" class="score" min="1" max="100000" value="${S.winGames}"></label>
+    <label title="Slutar när vinstchansen med 95 % säkerhet ligger inom ±${m} procentenheter. Tidigast efter ${min} partier, kontroll var 25:e parti. Jämna matcher brukar behöva alla partier.">
+    <input type="checkbox" id="wcearly" ${S.winEarly ? "checked" : ""}> Stoppa när resultatet är stabilt</label>
+    <span id="wcmarginwrap" class="${S.winEarly ? "" : "hidden"}">
+      <label title="Vinstchansen ska med 95 % sannolikhet ligga inom ± så här många procentenheter">inom ±
+        <input type="number" id="wcmargin" class="score" min="0.1" max="50" step="0.1" value="${S.winMargin}"> procentenheter</label></span>`;
 }
 
 function bindGamesField() {
+  const e = $("#wcearly");
+  if (e) e.onchange = () => { S.winEarly = e.checked; $("#wcmarginwrap").classList.toggle("hidden", !e.checked); };
+  const mg = $("#wcmargin");
+  if (mg) mg.onchange = () => {
+    const v = Math.round(+String(mg.value).replace(",", ".") * 10) / 10;
+    S.winMargin = v >= 0.1 ? Math.min(50, v) : (CFG.winchance_margin || 3);
+    mg.value = S.winMargin;
+  };
   const f = $("#wcgames");
   if (!f) return;
   f.onchange = () => {
@@ -1240,11 +1258,13 @@ function bindGamesField() {
 
 async function startWin() {
   const f = $("#wcgames");
-  if (f) f.onchange();                       // ta med ett nyss inskrivet värde
+  if (f) f.onchange();                       // ta med nyss inskrivna värden
+  const mg = $("#wcmargin");
+  if (mg) mg.onchange();
   stopWin(true);
   const gid = S.id;
   try {
-    S.win = await api("POST", `/api/games/${gid}/winchance`, { games: S.winGames });
+    S.win = await api("POST", `/api/games/${gid}/winchance`, { games: S.winGames, early_stop: !!S.winEarly, margin: S.winMargin });
     renderWin();
     pollWin();
   } catch (e) { S.win = { error: e.message }; renderWin(); }

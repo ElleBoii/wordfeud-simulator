@@ -36,9 +36,14 @@ Se SPEC.md för fullständig specifikation och byggordning (stanna efter varje f
   - Fliken "Simulering" byter namn till "Slutspel" och visar lösningen i stället för Monte Carlo.
   - Små slutspel löses på sekunder; 6 mot 7 brickor hinns ofta inte exakt.
 - Fliken "Vinstchans":
-  - Spelar `winchance.games` (500) hela partier från ställningen just nu, oavsett vems tur det är, med perfekt spel för båda (`sim.playout`, `simrunner.WinChance`).
+  - Spelar `winchance.games` (10 000) hela partier från ställningen just nu, oavsett vems tur det är, med perfekt spel för båda (`sim.playout`, `simrunner.WinChance`).
   - API: `POST /api/games/{id}/winchance`, `GET /api/winchance/{job}`, `POST /api/winchance/{job}/stop`.
   - Kan avbrytas; resultatet bygger då på de partier som hunnits. Egen jobblista (`SimManager.wc_jobs`), oberoende av den vanliga simuleringen.
+  - Antal partier kan ändras i fliken (gäller tills sidan laddas om).
+  - Rutan "Stoppa när resultatet är stabilt" (tidig stoppning) stoppar när 95 %-felmarginalen är högst ±m procentenheter (m väljs i fliken, standard 0,5), räknad med Agresti–Coull (+2/+2).
+    - Kontroll var 25:e parti, tidigast efter 100 partier. Parametrar i config `winchance.early_stop_*`. Testat i tests/test_winchance.py.
+    - Partier som behövs för en jämn match (~50 %): 1,96²·0,25/m², t.ex. ~38 400 för ±0,5.
+- Dragloggen är en utfällbar ruta, stängd från början.
 - Motståndarprofiler ska inte byggas (användarens beslut).
 - Gränssnitt: flikarna "Bästa ord" (efter poäng, laddas automatiskt), "Simulering" (inställningar under "Avancerat") och "Vinstchans".
   - "Bästa ord" söks i bakgrunden (`server/search.py`, `POST /api/games/{id}/search`, `GET /api/search/{job}`); `fastgen.scored_plays(progress=...)` ger delresultat efter varje rad. Listan visas bara om "Visa listan" är ikryssad.

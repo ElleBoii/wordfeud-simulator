@@ -292,8 +292,15 @@ class WinChance:
     """Vinstchans från ställningen just nu: N hela partier med perfekt spel.
     Kan avbrytas; resultatet bygger då på de partier som hunnit spelas klart."""
 
-    def __init__(self, ctx: SimContext, to_move: int, target: int, job_key: str):
+    def __init__(self, ctx: SimContext, to_move: int, target: int, job_key: str,
+                 early_stop: bool = False, margin: float = 3.0, min_games: int = 100, check_every: int = 25):
         self.ctx, self.to_move, self.target, self.job_key = ctx, to_move, target, job_key
+        # Tidig stoppning: sluta när 95 %-intervallet för vinstchansen är högst ±margin
+        # procentenheter. Kontrolleras var check_every:e parti efter min_games partier.
+        self.early_stop, self.margin = early_stop, margin
+        self.min_games, self.check_every = min_games, max(1, check_every)
+        self.stopped_early = False
+        self._early = threading.Event()
         self.status = "pending"
         self.error: str | None = None
         self.n = 0
@@ -314,6 +321,19 @@ class WinChance:
             self.m_sum += m
             self.wins += w == 1.0
             self.ties += w == 0.5
+            if (self.early_stop and not self._early.is_set() and self.n >= self.min_games
+                    and self.n % self.check_every == 0 and self._half_width() <= self.margin):
+                self.stopped_early = True
+                self._early.set()
+
+    def _half_width(self) -> float:
+        """95 %-felmarginal i procentenheter (Agresti–Coull: +2 vinster, +2 förluster,
+        så att den aldrig blir noll av en tur- eller otursserie)."""
+        p = (self.w_sum + 2) / (self.n + 4)
+        return 100 * 1.96 * (p * (1 - p) / (self.n + 4)) ** 0.5
+
+    def _halt(self) -> bool:
+        return self._stop.is_set() or self._early.is_set()
 
     def run_inline(self, dictionary: Dictionary) -> None:
         self.status, self.started = "running", time.perf_counter()
@@ -322,7 +342,7 @@ class WinChance:
         win = WinModel(self.ctx.win_cfg, self.ctx.rules)
         try:
             for it in range(self.target):
-                if self._stop.is_set():
+                if self._halt():
                     break
                 self._record(*playout(self.ctx, self.to_move, it, dictionary, leave, win, board))
             self._finish()
@@ -336,7 +356,7 @@ class WinChance:
         nxt = 0
         try:
             while True:
-                while nxt < self.target and len(inflight) < pool.workers * 2 and not self._stop.is_set():
+                while nxt < self.target and len(inflight) < pool.workers * 2 and not self._halt():
                     inflight.add(ex.submit(_worker_playout, self.job_key, self.ctx, self.to_move, nxt, mode, stamp))
                     nxt += 1
                 if not inflight:
@@ -346,7 +366,7 @@ class WinChance:
                     if not f.cancelled():
                         _, w, m = f.result()
                         self._record(w, m)
-                if self._stop.is_set():
+                if self._halt():
                     for f in inflight:
                         f.cancel()
                     break
@@ -358,7 +378,7 @@ class WinChance:
 
     def _finish(self) -> None:
         self.finished = time.perf_counter()
-        self.status = "stopped" if self._stop.is_set() else "done"
+        self.status = "stopped" if self._stop.is_set() and not self.stopped_early else "done"
 
     def _fail(self, e: Exception) -> None:
         self.finished = time.perf_counter()
@@ -371,10 +391,13 @@ class WinChance:
             out = {"job": self.job_key, "status": self.status, "error": self.error, "n": n,
                    "target": self.target, "elapsed": round(el, 1), "rate": round(n / el, 1) if el > 0 else 0.0,
                    "win": None, "win_se": None, "margin": None, "wins": self.wins, "ties": self.ties,
-                   "losses": n - self.wins - self.ties, "to_move": "me" if self.to_move == 0 else "opp"}
+                   "losses": n - self.wins - self.ties, "to_move": "me" if self.to_move == 0 else "opp",
+                   "early_stop": self.early_stop, "stopped_early": self.stopped_early,
+                   "margin_target": self.margin, "min_games": self.min_games, "win_ci": None}
             if n:
                 mean = self.w_sum / n
                 var = max(0.0, self.w_sq / n - mean * mean)
                 out.update(win=round(100 * mean, 1), margin=round(self.m_sum / n, 1),
-                           win_se=round(100 * (var / n) ** 0.5, 1) if n > 1 else None)
+                           win_se=round(100 * (var / n) ** 0.5, 1) if n > 1 else None,
+                           win_ci=round(self._half_width(), 1))
             return out

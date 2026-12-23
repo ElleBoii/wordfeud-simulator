@@ -46,7 +46,11 @@
 
   "winchance": {
     "_comment": "Fliken Vinstchans: så många hela partier spelas från ställningen just nu, med perfekt spel för båda (wfengine/sim.py playout). Kan avbrytas; då bygger resultatet på de partier som hunnits.",
-    "games": 500
+    "games": 10000,
+    "_early_stop": "Tidig stoppning (rutan Stoppa när resultatet är stabilt): sluta när 95 %-felmarginalen är högst early_stop_margin procentenheter. Kontrolleras var early_stop_check_every:e parti, tidigast efter early_stop_min_games partier.",
+    "early_stop_margin": 0.5,
+    "early_stop_min_games": 100,
+    "early_stop_check_every": 25
   },
 
   "endgame": {

@@ -242,7 +242,8 @@ class SimManager:
         return hit[1] if hit else None
 
     # --- vinstchans: hela partier från ställningen just nu ---
-    def winchance(self, g: Game, s: Settings, games: int | None = None) -> WinChance:
+    def winchance(self, g: Game, s: Settings, games: int | None = None, early_stop: bool = False,
+                  margin: float | None = None) -> WinChance:
         rules = self.rules
         if g.game_over_reason(rules):
             raise ValueError("Matchen är slut")
@@ -260,7 +261,11 @@ class SimManager:
             human_top_n=int(opp_cfg.get("human_top_n", 10)),
             human_temperature=float(opp_cfg.get("human_temperature", 8.0)), plies=0, seed=s.seed)
         target = games or int(self.cfg.get("winchance", {}).get("games", 500))
-        job = WinChance(ctx, 0 if g.to_move == "me" else 1, target, "wc-" + uuid.uuid4().hex[:10])
+        wc = self.cfg.get("winchance", {})
+        job = WinChance(ctx, 0 if g.to_move == "me" else 1, target, "wc-" + uuid.uuid4().hex[:10],
+                        early_stop=early_stop, margin=float(margin or wc.get("early_stop_margin", 3.0)),
+                        min_games=int(wc.get("early_stop_min_games", 100)),
+                        check_every=int(wc.get("early_stop_check_every", 25)))
         with self._lock:
             self.stop_winchance()
             self.wc_jobs = {k: v for k, v in self.wc_jobs.items() if v.status == "running"}

@@ -207,3 +207,11 @@ table.moves.live tbody { opacity: .85; }
 
 /* tydligt meddelande om vad som saknas */
 .problem { margin: 6px 0; padding: 8px 10px; background: #fff4e5; border: 1px solid #f6c48a; border-radius: 6px; color: #7a4100; font-size: .9rem; }
+
+/* --- draglogg som utfällbar ruta (stängd från början) --- */
+.logpanel > summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 6px; }
+.logpanel > summary::-webkit-details-marker { display: none; }
+.logpanel > summary::before { content: "▸"; color: var(--accent); transition: transform .15s; }
+.logpanel[open] > summary::before { transform: rotate(90deg); }
+.logpanel > summary h3 { margin: 0; display: inline; }
+.logpanel[open] > summary { margin-bottom: 6px; }

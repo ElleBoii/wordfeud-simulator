@@ -129,6 +129,8 @@ class PlacementIn(BaseModel):
 
 class WinChanceInput(BaseModel):
     games: int | None = Field(None, ge=1, le=100_000)   # None = config (500)
+    early_stop: bool = False                            # sluta när resultatet är stabilt
+    margin: float | None = Field(None, ge=0.1, le=50)    # ± procentenheter (95 %); None = config
 
 
 class ThreatInput(BaseModel):
@@ -254,6 +256,8 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
                 "bonus_counts": rules.bonus_counts,
                 "endgame_seconds": float(sim_cfg.get("endgame", {}).get("max_seconds", 30)),
                 "winchance_games": int(sim_cfg.get("winchance", {}).get("games", 500)),
+                "winchance_margin": float(sim_cfg.get("winchance", {}).get("early_stop_margin", 3.0)),
+                "winchance_min_games": int(sim_cfg.get("winchance", {}).get("early_stop_min_games", 100)),
                 "dict_modes": MODES,
                 "dict_available": {m: dicts.base_exists(m) for m in MODES}}
 
@@ -464,7 +468,8 @@ def create_app(games_dir: str | Path | None = None, dict_dir: str | Path | None 
         if not dicts.base_exists(g.dict_mode):
             raise HTTPException(400, "Ordlistan saknas – kör python scripts/fetch_saldo.py")
         try:
-            return sims.winchance(g, settings.load(), body.games if body else None).snapshot()
+            return sims.winchance(g, settings.load(), body.games if body else None,
+                                  bool(body and body.early_stop), body.margin if body else None).snapshot()
         except TileCountError as e:
             raise HTTPException(400, f"Felinmatat: {e}")
         except ValueError as e:

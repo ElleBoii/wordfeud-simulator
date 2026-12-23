@@ -40,7 +40,7 @@ def test_winchance_api_start_and_stop(tmp_path):
         assert c.post(f"/api/games/{gid}/winchance").status_code == 400      # handen saknas
         c.patch(f"/api/games/{gid}", json={"rack": "ARSTLNE"})
         r = c.post(f"/api/games/{gid}/winchance").json()
-        assert r["target"] == 500 and r["to_move"] == "me"
+        assert r["target"] == 10000 and r["to_move"] == "me"
         for _ in range(100):
             s = c.get(f"/api/winchance/{r['job']}").json()
             if s["n"] >= 2:
@@ -52,6 +52,35 @@ def test_winchance_api_start_and_stop(tmp_path):
             if s["status"] != "running":
                 break
             time.sleep(0.2)
-        assert s["status"] == "stopped" and 2 <= s["n"] < 500
+        assert s["status"] == "stopped" and 2 <= s["n"] < 10000
         assert s["wins"] + s["losses"] + s["ties"] == s["n"]
         assert 0 <= s["win"] <= 100
+
+
+def _job(**kw):
+    from wfengine.simrunner import WinChance
+    return WinChance(ctx=None, to_move=0, target=500, job_key="t", early_stop=True, **kw)
+
+
+def test_early_stop_waits_for_min_games_and_stops_lopsided():
+    j = _job()
+    for _ in range(99):
+        j._record(1.0, 30)
+    assert not j.stopped_early                       # aldrig före 100 partier
+    j._record(1.0, 30)
+    assert j.stopped_early and j.n == 100            # 100 raka vinster: säkert inom ±3
+
+
+def test_early_stop_does_not_stop_even_game():
+    j = _job()
+    for i in range(500):
+        j._record(1.0 if i % 2 else 0.0, 0)
+    assert not j.stopped_early                       # 50 %: ±3 kräver ~1 000 partier
+
+
+def test_early_stop_off_by_default():
+    from wfengine.simrunner import WinChance
+    j = WinChance(ctx=None, to_move=0, target=500, job_key="t")
+    for _ in range(300):
+        j._record(1.0, 30)
+    assert not j.stopped_early
